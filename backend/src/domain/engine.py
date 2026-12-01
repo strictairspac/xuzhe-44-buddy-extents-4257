@@ -12,6 +12,7 @@ def compute(payload: Payload, db: Engine) -> dict:
     arena = BuddyArena(payload.arena_order, payload.chunk_mib)
     count = 1 << arena.order
     trail = []
+    relocations = []
     with db.begin() as connection, storage(connection, count):
         state = validate(arena)
         install_extents(connection, state)
@@ -25,5 +26,12 @@ def compute(payload: Payload, db: Engine) -> dict:
                 "step": step, "action": action.action, "clip_id": action.clip_id,
                 **result, "space": summary,
             })
-    return {"chunk_mib": payload.chunk_mib, "trail": trail,
+            if "relocation" in result:
+                relocations.append({
+                    "step": step, "action": action.action, "clip_id": action.clip_id,
+                    **result["relocation"],
+                    "status": result["status"],
+                    "reason": result.get("reason"),
+                })
+    return {"chunk_mib": payload.chunk_mib, "trail": trail, "relocations": relocations,
             "final_map": as_rows(state), "matches_page_reference": True}

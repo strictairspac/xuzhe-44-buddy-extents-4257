@@ -14,6 +14,10 @@ class Import(StrictRecord):
     action: Literal["import"]
     clip_id: ClipId
     mib: int = Field(ge=1, le=65_536)
+    # A clip imported as playing is on air at once and never takes part in a move.
+    playing: bool = False
+    # Opt in to relocating other clips when this import lands on fragmentation.
+    relocate: bool = False
 
 
 class Discard(StrictRecord):
@@ -25,9 +29,29 @@ class Inspect(StrictRecord):
     action: Literal["inspect"]
     clip_id: ClipId
     mib: int = Field(ge=1, le=65_536)
+    # Dry-run the relocation planner for this clip and report the arrangement,
+    # without moving anything.
+    relocate: bool = False
 
 
-Action = Annotated[Import | Discard | Inspect, Field(discriminator="action")]
+class Relocate(StrictRecord):
+    """Admit a long clip after relocating other clips, in one step."""
+
+    action: Literal["relocate"]
+    clip_id: ClipId
+    mib: int = Field(ge=1, le=65_536)
+    playing: bool = False
+
+
+class Air(StrictRecord):
+    """Mark a loaded clip as on air, or back on the ground, without moving it."""
+
+    action: Literal["air"]
+    clip_id: ClipId
+    playing: bool = True
+
+
+Action = Annotated[Import | Discard | Inspect | Relocate | Air, Field(discriminator="action")]
 
 
 class Payload(StrictRecord):

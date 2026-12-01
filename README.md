@@ -54,7 +54,7 @@ API 网关 `http://127.0.0.1:18283`。直接后端端口为 `19283`，数据库�
 3. GET `/api/batches` 获取交班样本 ID，再 GET `/api/batches/{id}` 读取输入和校验和。
 4. POST `/api/batches` 保存这次交班快照，请求示例如下。
 5. POST `/api/runs` 携带 `{"input_id":"<新批次 ID>"}` 创建后台执行。
-6. GET `/api/runs/{id}` 直到状态为 `succeeded`。以 8 个 4 MiB 页模拟存储。释放的 4 个页彼此分开时拒绝 13 MiB 片段，合并伙伴后重试并核对最后空闲区。
+6. GET `/api/runs/{id}` 直到状态为 `succeeded`。以 8 个 4 MiB 页模拟存储。释放的 4 个页彼此分开时先拒绝 13 MiB 片段，随后 `relocate` 把邻居搬进空块并让长片入库；再另起一批核对「腾不出位置就保持原样」。
 7. GET `/api/runs/{id}/export` 下载 JSON。管理员可以从 `/api/audit` 查到创建、排队和完成记录。
 
 ```json
@@ -103,11 +103,13 @@ API 网关 `http://127.0.0.1:18283`。直接后端端口为 `19283`，数据库�
         "mib": 13
       },
       {
-        "action": "discard",
-        "clip_id": "SUN-B"
+        "action": "inspect",
+        "clip_id": "METEOR",
+        "mib": 13,
+        "relocate": true
       },
       {
-        "action": "import",
+        "action": "relocate",
         "clip_id": "METEOR",
         "mib": 13
       },
@@ -126,6 +128,10 @@ API 网关 `http://127.0.0.1:18283`。直接后端端口为 `19283`，数据库�
       },
       {
         "action": "discard",
+        "clip_id": "SUN-B"
+      },
+      {
+        "action": "discard",
         "clip_id": "MOON-D"
       },
       {
@@ -138,9 +144,54 @@ API 网关 `http://127.0.0.1:18283`。直接后端端口为 `19283`，数据库�
 }
 ```
 
+## 长片搬迁：卡在碎片上时挪一挪库里的片段
+
+当一条穹幕长片因碎片无法入库（`import` 报 `fragmented`），放映组可以用 `relocate` 动作先搬动库中其他片段，再把长片放进来。规则如下。
+
+- **在播片段原址不动。** 用 `air` 动作把片段标记为在播（`{"action":"air","clip_id":"SUN-B"}`，`playing:false` 可撤下）；在播片段保持原地址，永不参与搬迁。
+- **每次只搬进当时空闲的合规块。** 每个被搬片段都落进一个按块宽对齐、二次幂大小、且在那一刻确实空闲的块；后一次搬迁可以使用前一次腾出的空间，但不能依赖更晚的搬迁。
+- **最多搬两次。** 在所有能放下长片的排法里，取累计搬运页数最少的；页数相同则取搬迁次数少的，再按地址次序决胜。
+- **逐页对账后一起生效。** 搬迁排法与长片入库先在副本上投影，写出的区间逐页核对地址与归属，通过后才整体替换库况；搬运与入库在同一事务内一起生效，生效前中断则恢复执行看到的仍是原库况。
+- **腾不出位置就保持原样。** 最多两次搬迁仍凑不出合规块时不移动任何片段，结果里带 `relocation.reason` 说明原因（总空闲不足、在播片段无法搬迁、或排法用尽）。
+
+动作一览：
+
+| 动作 | 作用 |
+|---|---|
+| `import` | 常规入库；碎片时结论仍是 `fragmented`（不搬动任何片段） |
+| `inspect` + `relocate:true` | 只预览搬迁排法，不改动库况 |
+| `relocate` | 需要时先搬迁其他片段，再入库长片，二者一起生效 |
+| `air` | 标记/撤销在播，不移动片段 |
+
+`relocate` 成功时该步结果含 `relocation`（`moves`、`moved_pages`、`moves_used`）与 `reconciliation`（`pages_checked`、`matched`）。以 8 个 4 MiB 页、`SUN-B` 落在 2、`MOON-D` 落在 6 为例，13 MiB 长片需要 4 个连续页：
+
+```json
+{
+  "label": "长片搬迁",
+  "data": {
+    "arena_order": 3,
+    "chunk_mib": 4,
+    "actions": [
+      {"action": "import", "clip_id": "SUN-A", "mib": 7},
+      {"action": "import", "clip_id": "SUN-B", "mib": 8},
+      {"action": "import", "clip_id": "MOON-C", "mib": 7},
+      {"action": "import", "clip_id": "MOON-D", "mib": 8},
+      {"action": "discard", "clip_id": "SUN-A"},
+      {"action": "discard", "clip_id": "MOON-C"},
+      {"action": "import", "clip_id": "METEOR", "mib": 13},
+      {"action": "inspect", "clip_id": "METEOR", "mib": 13, "relocate": true},
+      {"action": "relocate", "clip_id": "METEOR", "mib": 13}
+    ]
+  }
+}
+```
+
+第 7 步 `import` 得到 `fragmented`；第 8 步预览把 `SUN-B` 从页 2 搬到页 4（搬 2 页）；第 9 步据此把 `METEOR` 放到页 0..4 并让搬迁同时生效。若先把 `SUN-B` 标注在播，预览会改为搬动 `MOON-D`（从页 6 到页 0），长片随即落到页 4..8。
+
 ## 目录与配置
 
-- `backend/src/domain/` 包含业务规格、输入、样本和机制实现。
+- `backend/src/domain/` 包含业务规格、输入、样本和机制实现；`relocation.py` 负责长片搬迁的排法与逐页对账。
+- `backend/tests/` 覆盖分解合并、在播保护、最短搬运排法与生效中断复原。
 - `backend/src/routes/`、`services/`、`repositories/` 对应接口、执行和存取。
 - `backend/src/models.py` 定义用户、批次、任务、运行证据与审计表。
 - `backend/src/constants.py` 和 OpenAPI 定义角色与运行状态。任务状态依次为 queued、running、succeeded 或 failed。
