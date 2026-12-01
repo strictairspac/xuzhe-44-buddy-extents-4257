@@ -1,0 +1,21 @@
+SAMPLE = {
+    "arena_order": 3,
+    "chunk_mib": 4,
+    "actions": [
+        {"action": "import", "clip_id": "SUN-A", "mib": 7},
+        {"action": "import", "clip_id": "SUN-B", "mib": 8},
+        {"action": "import", "clip_id": "MOON-C", "mib": 7},
+        {"action": "import", "clip_id": "MOON-D", "mib": 8},
+        {"action": "discard", "clip_id": "SUN-A"},
+        {"action": "discard", "clip_id": "MOON-C"},
+        {"action": "inspect", "clip_id": "METEOR", "mib": 13},
+        {"action": "import", "clip_id": "METEOR", "mib": 13},
+        {"action": "discard", "clip_id": "SUN-B"},
+        {"action": "import", "clip_id": "METEOR", "mib": 13},
+        {"action": "import", "clip_id": "METEOR", "mib": 15},
+        {"action": "discard", "clip_id": "MISSING"},
+        {"action": "discard", "clip_id": "METEOR"},
+        {"action": "discard", "clip_id": "MOON-D"},
+        {"action": "inspect", "clip_id": "PANORAMA", "mib": 30},
+    ],
+}
